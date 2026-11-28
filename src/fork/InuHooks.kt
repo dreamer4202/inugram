@@ -160,6 +160,7 @@ object InuHooks {
     @JvmStatic
     fun onAuthSuccess(account: Int) {
         PasscodeHelper.removeForAccount(account)
+        PersistentConnectionHelper.onAuthSuccess()
     }
 
     @JvmStatic

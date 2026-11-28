@@ -4,14 +4,15 @@ Date: Sat, 7 Nov 2026 05:23:41 +0300
 Subject: implement persistent connection to receive notifications without Google Play Services
 
 ---
- TMessagesProj/src/main/AndroidManifest.xml        |  8 ++++++--
- .../org/telegram/messenger/AppStartReceiver.java  |  2 +-
- .../org/telegram/messenger/ApplicationLoader.java |  1 +
- .../messenger/GcmPushListenerService.java         |  2 ++
- .../java/org/telegram/messenger/KeepAliveJob.java |  2 ++
- .../telegram/messenger/NotificationsService.java  |  3 +++
- .../ui/NotificationsSettingsActivity.java         | 15 +++++++++++++--
- 7 files changed, 28 insertions(+), 5 deletions(-)
+ TMessagesProj/src/main/AndroidManifest.xml    |  8 ++++++--
+ .../telegram/messenger/AppStartReceiver.java  |  2 +-
+ .../telegram/messenger/ApplicationLoader.java |  1 +
+ .../messenger/GcmPushListenerService.java     |  2 ++
+ .../org/telegram/messenger/KeepAliveJob.java  |  2 ++
+ .../messenger/MessagesController.java         |  8 +++++++-
+ .../messenger/NotificationsService.java       |  3 +++
+ .../ui/NotificationsSettingsActivity.java     | 19 +++++++++++--------
+ 8 files changed, 33 insertions(+), 12 deletions(-)
 
 diff --git a/TMessagesProj/src/main/AndroidManifest.xml b/TMessagesProj/src/main/AndroidManifest.xml
 index 0000000..0000000 100644
@@ -104,6 +105,25 @@ index 0000000..0000000 100644
          Utilities.globalQueue.postRunnable(KeepAliveJob::finishJobInternal);
      }
  
+diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java b/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java
+index 0000000..0000000 100644
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java
+@@ -6458,7 +6458,13 @@ public class MessagesController extends BaseController implements NotificationCe
+         DialogsActivity.dialogsLoaded[currentAccount] = false;
+ 
+         SharedPreferences.Editor editor = notificationsPreferences.edit();
+-        editor.clear().commit();
++        editor.clear();
++        if (currentAccount == 0) {
++            // Keep-Alive Service and Background Connection belong to the device; they only live in the first account's file
++            if (notificationsPreferences.contains("pushService")) editor.putBoolean("pushService", notificationsPreferences.getBoolean("pushService", false));
++            if (notificationsPreferences.contains("pushConnection")) editor.putBoolean("pushConnection", notificationsPreferences.getBoolean("pushConnection", false));
++        }
++        editor.commit();
+         editor = emojiPreferences.edit();
+         editor.putLong("lastGifLoadTime", 0).putLong("lastStickersLoadTime", 0).putLong("lastStickersLoadTimeMask", 0).putLong("lastStickersLoadTimeFavs", 0).commit();
+         editor = mainPreferences.edit();
 diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/NotificationsService.java b/TMessagesProj/src/main/java/org/telegram/messenger/NotificationsService.java
 index 0000000..0000000 100644
 --- a/TMessagesProj/src/main/java/org/telegram/messenger/NotificationsService.java
@@ -134,50 +154,61 @@ diff --git a/TMessagesProj/src/main/java/org/telegram/ui/NotificationsSettingsAc
 index 0000000..0000000 100644
 --- a/TMessagesProj/src/main/java/org/telegram/ui/NotificationsSettingsActivity.java
 +++ b/TMessagesProj/src/main/java/org/telegram/ui/NotificationsSettingsActivity.java
-@@ -515,6 +515,9 @@ public class NotificationsSettingsActivity extends BaseFragment implements Notif
-             if (getParentActivity() == null) {
-                 return;
-             }
-+            if (!view.isEnabled()) {
-+                return;
-+            }
-             if (position == privateRow || position == groupRow || position == channelsRow || position == storiesRow || position == reactionsRow) {
-                 int type;
-                 ArrayList<NotificationException> exceptions;
-@@ -941,9 +944,16 @@ public class NotificationsSettingsActivity extends BaseFragment implements Notif
-             mContext = context;
-         }
- 
-+        // the persistent connection keeps both push toggles on; shown as they are, dimmed and locked
-+        private boolean inu_isPushRowFrozen(int position) {
-+            return (position == notificationsServiceRow || position == notificationsServiceConnectionRow) &&
-+                    desu.inugram.helpers.PersistentConnectionHelper.getEnabled();
-+        }
-+
-         @Override
-         public boolean isEnabled(RecyclerView.ViewHolder holder) {
-             int position = holder.getAdapterPosition();
-+            if (inu_isPushRowFrozen(position)) return false;
-             return !(position == notificationsSectionRow || position == notificationsSection2Row || position == inappSectionRow ||
-                     position == eventsSectionRow || position == otherSectionRow || position == resetSectionRow ||
-                     position == badgeNumberSection || position == otherSection2Row || position == resetSection2Row ||
-@@ -1013,6 +1023,7 @@ public class NotificationsSettingsActivity extends BaseFragment implements Notif
+@@ -627,6 +627,7 @@ public class NotificationsSettingsActivity extends BaseFragment implements Notif
+                         SharedPreferences.Editor editor = preferences.edit();
+                         editor.clear();
+                         editor.commit();
++                        desu.inugram.helpers.PersistentConnectionHelper.onTogglesChanged();
+                         exceptionChats.clear();
+                         exceptionUsers.clear();
+                         adapter.notifyDataSetChanged();
+@@ -732,16 +733,17 @@ public class NotificationsSettingsActivity extends BaseFragment implements Notif
+                 editor.commit();
+                 getNotificationsController().updateBadge();
+             } else if (position == notificationsServiceConnectionRow) {
+-                SharedPreferences preferences = MessagesController.getNotificationsSettings(currentAccount);
++                SharedPreferences preferences = MessagesController.getGlobalNotificationsSettings();
+                 enabled = preferences.getBoolean("pushConnection", getMessagesController().backgroundConnection);
+                 SharedPreferences.Editor editor = preferences.edit();
+                 editor.putBoolean("pushConnection", !enabled);
+                 editor.commit();
+-                if (!enabled) {
+-                    ConnectionsManager.getInstance(currentAccount).setPushConnectionEnabled(true);
+-                } else {
+-                    ConnectionsManager.getInstance(currentAccount).setPushConnectionEnabled(false);
++                for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
++                    if (UserConfig.getInstance(a).isClientActivated()) {
++                        ConnectionsManager.getInstance(a).setPushConnectionEnabled(!enabled);
++                    }
                  }
-                 case 1: {
-                     TextCheckCell checkCell = (TextCheckCell) holder.itemView;
-+                    checkCell.setEnabled(!inu_isPushRowFrozen(position), null);
-                     SharedPreferences preferences = MessagesController.getNotificationsSettings(currentAccount);
-                     if (position == inappSoundRow) {
-                         checkCell.setTextAndCheck(getString(R.string.InAppSounds), preferences.getBoolean("EnableInAppSounds", true), true);
-@@ -1029,9 +1040,9 @@ public class NotificationsSettingsActivity extends BaseFragment implements Notif
++                desu.inugram.helpers.PersistentConnectionHelper.onToggleTap(getParentActivity(), !enabled);
+             } else if (position == accountsAllRow) {
+                 SharedPreferences preferences = MessagesController.getGlobalNotificationsSettings();
+                 enabled = preferences.getBoolean("AllAccounts", true);
+@@ -761,12 +763,13 @@ public class NotificationsSettingsActivity extends BaseFragment implements Notif
+                     }
+                 }
+             } else if (position == notificationsServiceRow) {
+-                SharedPreferences preferences = MessagesController.getNotificationsSettings(currentAccount);
++                SharedPreferences preferences = MessagesController.getGlobalNotificationsSettings();
+                 enabled = preferences.getBoolean("pushService", getMessagesController().keepAliveService);
+                 SharedPreferences.Editor editor = preferences.edit();
+                 editor.putBoolean("pushService", !enabled);
+                 editor.commit();
+                 ApplicationLoader.startPushService();
++                desu.inugram.helpers.PersistentConnectionHelper.onToggleTap(getParentActivity(), !enabled);
+             } else if (position == callsVibrateRow) {
+                 if (getParentActivity() == null) {
+                     return;
+@@ -1029,9 +1032,9 @@ public class NotificationsSettingsActivity extends BaseFragment implements Notif
                      } else if (position == androidAutoAlertRow) {
                          checkCell.setTextAndCheck("Android Auto", preferences.getBoolean("EnableAutoNotifications", false), true);
                      } else if (position == notificationsServiceRow) {
 -                        checkCell.setTextAndValueAndCheck(getString("NotificationsService", R.string.NotificationsService), getString("NotificationsServiceInfo", R.string.NotificationsServiceInfo), preferences.getBoolean("pushService", getMessagesController().keepAliveService), true, true);
-+                        checkCell.setTextAndValueAndCheck(getString("NotificationsService", R.string.NotificationsService), getString("NotificationsServiceInfo", R.string.NotificationsServiceInfo), inu_isPushRowFrozen(position) || preferences.getBoolean("pushService", getMessagesController().keepAliveService), true, true);
++                        checkCell.setTextAndValueAndCheck(getString("NotificationsService", R.string.NotificationsService), getString("NotificationsServiceInfo", R.string.NotificationsServiceInfo), MessagesController.getGlobalNotificationsSettings().getBoolean("pushService", getMessagesController().keepAliveService), true, true);
                      } else if (position == notificationsServiceConnectionRow) {
 -                        checkCell.setTextAndValueAndCheck(getString("NotificationsServiceConnection", R.string.NotificationsServiceConnection), getString("NotificationsServiceConnectionInfo", R.string.NotificationsServiceConnectionInfo), preferences.getBoolean("pushConnection", getMessagesController().backgroundConnection), true, true);
-+                        checkCell.setTextAndValueAndCheck(getString("NotificationsServiceConnection", R.string.NotificationsServiceConnection), getString("NotificationsServiceConnectionInfo", R.string.NotificationsServiceConnectionInfo), inu_isPushRowFrozen(position) || preferences.getBoolean("pushConnection", getMessagesController().backgroundConnection), true, true);
++                        checkCell.setTextAndValueAndCheck(getString("NotificationsServiceConnection", R.string.NotificationsServiceConnection), getString("NotificationsServiceConnectionInfo", R.string.NotificationsServiceConnectionInfo), MessagesController.getGlobalNotificationsSettings().getBoolean("pushConnection", getMessagesController().backgroundConnection), true, true);
                      } else if (position == badgeNumberShowRow) {
                          checkCell.setTextAndCheck(getString("BadgeNumberShow", R.string.BadgeNumberShow), getNotificationsController().showBadgeNumber, true);
                      } else if (position == badgeNumberMutedRow) {

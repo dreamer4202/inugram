@@ -1009,22 +1009,11 @@ object InuConfig {
     @JvmField
     val FASTER_UPLOADS = BoolItem("faster_uploads", true)
 
-    class PersistentConnectionModeItem : IntItem("persistent_connection_mode", AUTO) {
-        companion object {
-            const val AUTO = 0
-            const val ON = 1
-            const val OFF = 2
-        }
-    }
-
     @JvmField
-    val PERSISTENT_CONNECTION_MODE = PersistentConnectionModeItem()
+    val PERSISTENT_CONNECTION_OFFER_DECLINED = BoolItem("persistent_connection_offer_declined", false, exportable = false)
 
     @JvmField
     val PERSISTENT_CONNECTION_BATTERY_ASKED = BoolItem("persistent_connection_battery_asked", false, exportable = false)
-
-    @JvmField
-    val PERSISTENT_CONNECTION_STOCK_PUSH_FORCED = BoolItem("persistent_connection_stock_push_forced", false, exportable = false)
 
     // Kinda dirty... but it's really better to keep the token until we are absolutely sure unregisterDevice() is confirmed
     // or notifications will end up in a blackhole for ~30 mins

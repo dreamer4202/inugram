@@ -30,7 +30,6 @@ import org.telegram.messenger.ApplicationLoader
 import org.telegram.messenger.BuildVars
 import org.telegram.messenger.FileLog
 import org.telegram.messenger.LocaleController
-import org.telegram.messenger.MessagesController
 import org.telegram.messenger.NotificationCenter
 import org.telegram.messenger.NotificationsService
 import org.telegram.messenger.PushListenerController
@@ -39,19 +38,23 @@ import org.telegram.messenger.SharedConfig
 import org.telegram.messenger.UserConfig
 import org.telegram.tgnet.ConnectionsManager
 import org.telegram.tgnet.tl.TL_account
+import org.telegram.ui.ActionBar.AlertDialog
+import org.telegram.ui.ActionBar.BaseFragment
 import org.telegram.ui.DialogsActivity
 import org.telegram.ui.LaunchActivity
 
 // Stock's keep-alive NotificationsService is a plain started service. Without the battery exemption the system stops
 // it about a minute after the app leaves the foreground; with it the process still becomes cached and gets frozen.
 // Either way the push connection goes silent until the app is opened. In the foreground the service keeps the
-// process out of the cached state, and its network and wakelocks working in Doze.
+// process out of the cached state, and its network and wakelocks working in Doze. Stock's own two toggles turn it
+// on: Keep-Alive Service and Background Connection, both switched on.
 object PersistentConnectionHelper {
     private const val TAG = "InuPersistentConnection"
     private const val CHANNEL_ID = "inu_persistent_connection"
     private const val NOTIFICATION_ID = 0x1e7a
     private const val PUSH_WAKELOCK_TIMEOUT_MS = 60_000L
-    private const val BATTERY_REQUEST_DELAY_MS = 1500L
+    private const val ASK_DELAY_MS = 1500L
+    private const val LOGIN_SETTLE_DELAY_MS = 2000L
     private const val HEARTBEAT_ACTION = "desu.inugram.PUSH_HEARTBEAT"
     // the server keeps a push connection for 7 minutes after a ping, but xray and similar proxies silently drop a
     // connection idle for 5. Counted from the pong, so a round 5 minutes would always come too late
@@ -65,8 +68,17 @@ object PersistentConnectionHelper {
     private val pingsPending = HashSet<Int>()
     private val lastPong = LongArray(UserConfig.MAX_ACCOUNT_COUNT)
     private var inForeground = false
-    private var batteryRequestPending = false
+    private var askPending = false
+    private var offerShown = false
     @Volatile private var unregisterPending = false
+    // the state the service, the FCM registration and the alarm were last brought in line with
+    @Volatile private var applied = false
+
+    // The first account's notification prefs, where stock keeps both toggles. Opened by file name, the same file
+    // `MessagesController` opens, so that reading them constructs no controller.
+    private val toggles: SharedPreferences by lazy {
+        ApplicationLoader.applicationContext.getSharedPreferences("Notifications", Context.MODE_PRIVATE)
+    }
 
     // stock's own check before it registers for FCM; Play services in the middle of an update still count
     private val pushProviderFound by lazy { fcm.hasServices() || playServicesUpdating() }
@@ -74,7 +86,7 @@ object PersistentConnectionHelper {
     private val fcm: PushListenerController.IPushListenerServiceProvider =
         PushListenerController.GooglePushListenerServiceProvider.INSTANCE
 
-    /** Stock's FCM provider for `onCreatePushProvider`, hidden while the mode is on: see [dropFcmToken]. */
+    /** Stock's FCM provider for `onCreatePushProvider`, hidden while the connection is on: see [dropFcmToken]. */
     @JvmStatic
     val pushProvider: PushListenerController.IPushListenerServiceProvider =
         object : PushListenerController.IPushListenerServiceProvider by fcm {
@@ -88,29 +100,21 @@ object PersistentConnectionHelper {
         false
     }
 
-    val autoEnabled: Boolean
-        get() = !pushProviderFound
-
+    /**
+     * Both toggles switched on, by hand or through the offer. A toggle nobody touched does not count, whatever it
+     * shows: its default comes from the server, and the server must not be able to start any of this.
+     */
     val enabled: Boolean
-        @JvmStatic get() = when (InuConfig.PERSISTENT_CONNECTION_MODE.value) {
-            InuConfig.PersistentConnectionModeItem.ON -> true
-            InuConfig.PersistentConnectionModeItem.OFF -> false
-            else -> autoEnabled
-        }
+        @JvmStatic get() = toggles.getBoolean("pushService", false) && toggles.getBoolean("pushConnection", false)
 
     // specialUse has no runtime limit and, unlike dataSync, may still be started from BOOT_COMPLETED on Android 15+
     private val foregroundType: Int
         get() = if (Build.VERSION.SDK_INT >= 34) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else ServiceInfo.FOREGROUND_SERVICE_TYPE_MANIFEST
 
-    /**
-     * Stock `ApplicationLoader.startPushService`, before it reads its own toggles; true means the start was handled
-     * here. Login clears the notification prefs and the forced toggles with them (`MessagesController.cleanup()`):
-     * they are put back first, or stock would stop the service.
-     */
+    /** Stock `ApplicationLoader.startPushService`, before its own start; true means the start was handled here. */
     @JvmStatic
     fun startService(context: Context): Boolean {
         if (!enabled) return false
-        if (!MessagesController.getGlobalNotificationsSettings().contains("pushService")) applyStockPush(true)
         try {
             context.startForegroundService(Intent(context, NotificationsService::class.java))
         } catch (e: Exception) {
@@ -121,24 +125,16 @@ object PersistentConnectionHelper {
         return true
     }
 
-    /**
-     * `InuHooks.init`, just before stock's `startPushService`: stock's toggles may have been flipped since the last
-     * run, and in Auto a push provider may have appeared or gone. Opens the first account's notification prefs by
-     * file name, the same file `MessagesController` opens, so that no controller is constructed this early.
-     */
+    /** `InuHooks.init`, just before stock's `startPushService`. */
     @JvmStatic
     fun onProcessStart(context: Context) {
-        val prefs = context.getSharedPreferences("Notifications", Context.MODE_PRIVATE)
-        if (enabled || InuConfig.PERSISTENT_CONNECTION_STOCK_PUSH_FORCED.value) syncStockPush(prefs, enabled)
+        applied = enabled
         log { "process start: ${state(context)}" }
     }
 
     @JvmStatic
     fun onServiceCreate(service: Service) {
-        if (enabled) {
-            applyStockPush(true)
-            synchronized(lock) { scheduleHeartbeat() }
-        }
+        if (enabled) synchronized(lock) { scheduleHeartbeat() }
         enterForeground(service, "create", 0)
     }
 
@@ -155,7 +151,7 @@ object PersistentConnectionHelper {
 
     private fun enterForeground(service: Service, reason: String, flags: Int) {
         if (!enabled) {
-            // the toggle was turned off while the service was in the foreground: carry on as the stock plain service
+            // a toggle was switched off while the service was in the foreground: carry on as the stock plain service
             synchronized(lock) {
                 if (!inForeground) return
                 inForeground = false
@@ -287,7 +283,7 @@ object PersistentConnectionHelper {
      * past. The alarm itself is always set again, so an unreachable server gets one attempt per interval.
      */
     private fun onHeartbeat() {
-        // left over from before the mode was turned off
+        // left over from before a toggle was switched off
         if (!enabled) return
         var silent = 0
         synchronized(lock) {
@@ -312,12 +308,35 @@ object PersistentConnectionHelper {
         }
     }
 
+    /** Stock's notification settings: one of the two toggles was just switched by hand. */
     @JvmStatic
-    fun onConfigChanged() {
-        if (enabled || InuConfig.PERSISTENT_CONNECTION_STOCK_PUSH_FORCED.value) applyStockPush(enabled)
-        log { "mode changed: ${state(ApplicationLoader.applicationContext)}" }
+    fun onToggleTap(context: Context?, on: Boolean) {
+        // whoever switches one off knows where the toggles are: the offer has nothing left to say
+        if (!on) InuConfig.PERSISTENT_CONNECTION_OFFER_DECLINED.value = true
+        val wasOn = applied
+        onTogglesChanged()
+        if (!wasOn && applied && context != null) requestBatteryExemptionOnce(context)
+    }
+
+    /**
+     * The toggles may have changed: a tap, the offer, or stock clearing the notification prefs they live in. Acts
+     * only when the pair went from both on to not, or back. Main thread.
+     */
+    @JvmStatic
+    fun onTogglesChanged() {
+        val on = enabled
+        if (on == applied) return
+        applied = on
+        log { "turned ${if (on) "on" else "off"}: ${state(ApplicationLoader.applicationContext)}" }
+        // tgnet reads its toggle once per account and has to be told; a tap in the settings does that itself
+        for (a in 0 until UserConfig.MAX_ACCOUNT_COUNT) {
+            if (UserConfig.getInstance(a).isClientActivated) {
+                val cm = ConnectionsManager.getInstance(a)
+                cm.setPushConnectionEnabled(cm.isPushConnectionEnabled)
+            }
+        }
         ApplicationLoader.startPushService()
-        if (enabled) {
+        if (on) {
             dropFcmToken()
             synchronized(lock) { scheduleHeartbeat() }
         } else {
@@ -325,7 +344,7 @@ object PersistentConnectionHelper {
             // the token is about to be registered again, nothing left to unregister
             InuConfig.PERSISTENT_CONNECTION_FCM_TOKEN_TO_DROP.value = ""
             // back to FCM: stock asks for a token only at app start. Asked even when a token is still around: a
-            // registerDevice that was in flight when the mode turned on has put it back with registeredForPush set
+            // registerDevice that was in flight when the toggles came on has put it back with registeredForPush set
             if (fcm.hasServices()) fcm.onRequestPushToken()
         }
         refreshHint()
@@ -338,7 +357,7 @@ object PersistentConnectionHelper {
     }
 
     /**
-     * Unregisters the FCM token stock registered before the mode turned on or Google Play services went away. With it
+     * Unregisters the FCM token stock registered before the toggles came on or Google Play services went away. With it
      * still on the server, notifications did not reach the connection for about half an hour in one report.
      */
     private fun dropFcmToken() {
@@ -390,54 +409,70 @@ object PersistentConnectionHelper {
         }
     }
 
-    // The foreground service is pointless without stock's keep-alive service and push connection, both off by default.
-    // Stock reads both from the first account's notification prefs; off removes the keys and returns to the
-    // server-provided defaults, as if the feature was never on.
-    private fun applyStockPush(on: Boolean) {
-        syncStockPush(MessagesController.getGlobalNotificationsSettings(), on)
-        for (a in 0 until UserConfig.MAX_ACCOUNT_COUNT) {
-            if (UserConfig.getInstance(a).isClientActivated) {
-                val cm = ConnectionsManager.getInstance(a)
-                cm.setPushConnectionEnabled(cm.isPushConnectionEnabled)
-            }
-        }
-    }
-
-    private fun syncStockPush(prefs: SharedPreferences, on: Boolean) {
-        InuConfig.PERSISTENT_CONNECTION_STOCK_PUSH_FORCED.value = on
-        prefs.edit().apply {
-            if (on) putBoolean("pushService", true).putBoolean("pushConnection", true)
-            else remove("pushService").remove("pushConnection")
-        }.apply()
-    }
-
     @JvmStatic
     fun onResume(activity: LaunchActivity) {
+        // in case the prefs were cleared somewhere that does not report it
+        onTogglesChanged()
         refreshHint()
-        maybeRequestBatteryExemption(activity)
+        maybeAsk(activity)
         // brings back a service the system could not start from background, and its notification
         if (enabled) ApplicationLoader.startPushService()
     }
 
+    /** `InuHooks.onAuthSuccess`: nothing resumes the activity after a login, so the offer is tried from here too. */
+    @JvmStatic
+    fun onAuthSuccess() {
+        AndroidUtilities.runOnUIThread({ maybeAsk(LaunchActivity.instance ?: return@runOnUIThread) }, LOGIN_SETTLE_DELAY_MS)
+    }
+
     /**
-     * Once per device: the system dialog that lets the app run in the background; without it the service can't come
-     * back after an update or a kill. Waits until notifications are allowed (stock asks right after login) and the
-     * chat list is on top, focused, with no dialog over it. A refusal leaves the chat-list card behind.
+     * The offer or, with the connection already on, the system dialog that lets the app run in the background. Both
+     * wait until notifications are allowed (stock asks right after login) and the chat list is on top, focused, with
+     * no dialog over it.
      */
-    private fun maybeRequestBatteryExemption(activity: LaunchActivity) {
-        if (!batteryRequestWanted() || batteryRequestPending) return
-        batteryRequestPending = true
+    private fun maybeAsk(activity: LaunchActivity) {
+        if (askPending || !offerWanted() && !batteryRequestWanted()) return
+        askPending = true
         AndroidUtilities.runOnUIThread({
-            batteryRequestPending = false
-            if (!batteryRequestWanted() || CrashReporter.isCrashed()) return@runOnUIThread
+            askPending = false
+            val offer = offerWanted()
+            if (!offer && !batteryRequestWanted() || CrashReporter.isCrashed()) return@runOnUIThread
             val top = LaunchActivity.getLastFragment() ?: return@runOnUIThread
             val fragment = LaunchActivity.getLastFragmentIncludeMainTabs() ?: return@runOnUIThread
             if (fragment !is DialogsActivity || fragment.visibleDialog != null || top.visibleDialog != null) return@runOnUIThread
             if (activity.isFinishing || !activity.hasWindowFocus()) return@runOnUIThread
-            requestBatteryExemptionOnce(activity)
-        }, BATTERY_REQUEST_DELAY_MS)
+            if (offer) showOffer(activity, top) else requestBatteryExemptionOnce(activity)
+        }, ASK_DELAY_MS)
     }
 
+    // Without Google Play services nothing delivers notifications unless both toggles are on, and stock leaves them
+    // off. Shown once per process until answered; "not now" is remembered for good.
+    private fun offerWanted(): Boolean =
+        !offerShown && !pushProviderFound && !enabled && !InuConfig.PERSISTENT_CONNECTION_OFFER_DECLINED.value &&
+            isClientReady(ApplicationLoader.applicationContext)
+
+    private fun showOffer(activity: LaunchActivity, fragment: BaseFragment) {
+        val dialog = AlertDialog.Builder(activity)
+            .setTitle(LocaleController.getString(R.string.InuPersistentConnectionOffer))
+            .setMessage(LocaleController.getString(R.string.InuPersistentConnectionOfferInfo))
+            .setPositiveButton(LocaleController.getString(R.string.InuPersistentConnectionOfferEnable)) { _, _ ->
+                toggles.edit().putBoolean("pushService", true).putBoolean("pushConnection", true).apply()
+                onTogglesChanged()
+                requestBatteryExemptionOnce(activity)
+            }
+            .setNegativeButton(LocaleController.getString(R.string.InuPersistentConnectionOfferNotNow)) { _, _ ->
+                InuConfig.PERSISTENT_CONNECTION_OFFER_DECLINED.value = true
+            }
+            .create()
+        if (fragment.showDialog(dialog) == null) return
+        offerShown = true
+        log { "offered to turn the toggles on" }
+    }
+
+    /**
+     * Once per device: without the exemption the service can't come back after an update or a kill. A refusal leaves
+     * the chat-list card behind.
+     */
     private fun batteryRequestWanted(): Boolean {
         if (!enabled || InuConfig.PERSISTENT_CONNECTION_BATTERY_ASKED.value) return false
         val context = ApplicationLoader.applicationContext
@@ -446,16 +481,15 @@ object PersistentConnectionHelper {
         return isClientReady(context)
     }
 
-    /** The settings page: the mode was just switched on by hand, ask right away. */
-    @JvmStatic
-    fun requestBatteryExemptionOnce(context: Context) {
+    /** The toggles were just switched on by hand or through the offer: asked right away. */
+    private fun requestBatteryExemptionOnce(context: Context) {
         if (!needsBatteryExemption(context)) return
         InuConfig.PERSISTENT_CONNECTION_BATTERY_ASKED.value = true
         log { "asking for the battery exemption" }
         requestBatteryExemption(context)
     }
 
-    fun needsBatteryExemption(context: Context): Boolean =
+    private fun needsBatteryExemption(context: Context): Boolean =
         isBackgroundRestricted(context) || !isIgnoringBatteryOptimizations(context)
 
     private fun isClientReady(context: Context): Boolean =
@@ -465,7 +499,7 @@ object PersistentConnectionHelper {
     /**
      * The card at the top of the chat list, through stock's `ApplicationLoader.onSuggestionFill` slot. Shown once the
      * exemption was asked for and is still missing; stock draws no close button for an app-level suggestion, so it
-     * stays until background activity is allowed or the mode is turned off. A tap asks again.
+     * stays until background activity is allowed or a toggle is switched off. A tap asks again.
      */
     @JvmStatic
     fun fillHint(output: Array<CharSequence?>): Boolean {
@@ -493,23 +527,15 @@ object PersistentConnectionHelper {
         return needsBatteryExemption(context) && isClientReady(context)
     }
 
-    fun isIgnoringBatteryOptimizations(context: Context): Boolean =
+    private fun isIgnoringBatteryOptimizations(context: Context): Boolean =
         (context.getSystemService(Context.POWER_SERVICE) as PowerManager).isIgnoringBatteryOptimizations(context.packageName)
 
-    fun isBackgroundRestricted(context: Context): Boolean =
+    private fun isBackgroundRestricted(context: Context): Boolean =
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
             (context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).isBackgroundRestricted
 
-    fun batteryStatus(context: Context): String = LocaleController.getString(
-        when {
-            isBackgroundRestricted(context) -> R.string.InuPersistentConnectionBatteryRestricted
-            isIgnoringBatteryOptimizations(context) -> R.string.InuPersistentConnectionBatteryUnrestricted
-            else -> R.string.InuPersistentConnectionBatteryOptimized
-        }
-    )
-
     /** The system dialog that adds the app to the battery allowlist; the app's settings page when it doesn't apply. */
-    fun requestBatteryExemption(context: Context) {
+    private fun requestBatteryExemption(context: Context) {
         val dialog = !isBackgroundRestricted(context) && !isIgnoringBatteryOptimizations(context)
         val uri = Uri.fromParts("package", context.packageName, null)
         try {
@@ -526,22 +552,8 @@ object PersistentConnectionHelper {
     }
 
     private fun state(context: Context): String =
-        "mode=${InuConfig.PERSISTENT_CONNECTION_MODE.value} provider=$pushProviderFound enabled=$enabled " +
+        "enabled=$enabled provider=$pushProviderFound declined=${InuConfig.PERSISTENT_CONNECTION_OFFER_DECLINED.value} " +
             "exempt=${isIgnoringBatteryOptimizations(context)} restricted=${isBackgroundRestricted(context)}"
-
-    /** The system settings of the notification's own channel: turning it off there hides the notification for good. */
-    fun openNotificationChannelSettings(context: Context) {
-        ensureChannel(context)
-        try {
-            context.startActivity(
-                Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
-                    .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
-                    .putExtra(Settings.EXTRA_CHANNEL_ID, CHANNEL_ID)
-            )
-        } catch (e: Exception) {
-            Log.d(TAG, "no channel settings", e)
-        }
-    }
 
     // Re-created every time on purpose: the system keeps the user's importance choice and only takes the name and
     // description, so an updated description reaches existing installs
@@ -561,12 +573,18 @@ object PersistentConnectionHelper {
 
     private fun buildNotification(context: Context): Notification {
         ensureChannel(context)
-        val settingsIntent = Intent(Intent.ACTION_VIEW, Uri.parse("tg://settings/inu/persistent-connection-notification"), context, LaunchActivity::class.java)
-        val contentIntent = PendingIntent.getActivity(context, NOTIFICATION_ID, settingsIntent, PendingIntent.FLAG_IMMUTABLE)
+        // a tap opens the system settings of the notification's own channel: turning it off there hides it for good
+        val settingsIntent = Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+            .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+            .putExtra(Settings.EXTRA_CHANNEL_ID, CHANNEL_ID)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val contentIntent = PendingIntent.getActivity(context, NOTIFICATION_ID, settingsIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val text = LocaleController.getString(R.string.InuPersistentConnectionNotification)
         return NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(NotificationsHelper.smallIconRes())
             .setContentTitle(LocaleController.getString(R.string.InuPersistentConnection))
-            .setContentText(LocaleController.getString(R.string.InuPersistentConnectionNotification))
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setContentIntent(contentIntent)
             .setGroup(CHANNEL_ID)
             .setOngoing(true)
