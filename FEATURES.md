@@ -289,6 +289,7 @@ most things are toggleable in `Settings → Inugram`, with sensible opinionated 
 - network stays awake in background for up to 2 minutes while generic requests (sends, getDifference) are pending, instead of pausing after 10 seconds regardless
 - 🐶 persistent connection: fix notifications arriving minutes late because of a variety of stock push connection bugs
 - 🐶 persistent connection: fix non-stop reconnects under censorship or with the server unreachable, retries now slow down (stock retried every 4 seconds, or every 400 ms after a connection reset)
+- 🐶 persistent connection no longer wakes the device for muted chats: the server is asked to skip them, like every other Telegram client already does; their messages arrive with the next regular sync
 - 🐶 Keep-Alive Service and Background Connection toggles now apply from any account (stock saved them in the current account but only read the first one's) and survive logging in or out of the first account
 - text messages no longer show the "sent" tick on transport quick ack (server received the packet, not the send); the clock stays until the server confirms the message, which on bad links could be minutes later
 - sticker cutout/eraser edits no longer progressively fade and/or darken transparent PNGs
