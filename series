@@ -497,3 +497,4 @@ bugfix/tgnet-push-reconnect-backoff.patch
 bugfix/tgnet-push-reconnect-delays.patch
 feature/persistent-connection.patch
 feature/push-connection-no-muted.patch
+feature/mtproto-engine-mode.patch

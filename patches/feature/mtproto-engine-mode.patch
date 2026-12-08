@@ -1,0 +1,22 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: dreamer <353556243+dreamer4202@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 01:36:05 +0300
+Subject: add a switch for Telegram's Rust network engine
+
+---
+ .../src/main/java/org/telegram/tgnet/ConnectionsManager.java    | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/TMessagesProj/src/main/java/org/telegram/tgnet/ConnectionsManager.java b/TMessagesProj/src/main/java/org/telegram/tgnet/ConnectionsManager.java
+index 0000000..0000000 100644
+--- a/TMessagesProj/src/main/java/org/telegram/tgnet/ConnectionsManager.java
++++ b/TMessagesProj/src/main/java/org/telegram/tgnet/ConnectionsManager.java
+@@ -753,6 +753,8 @@ public class ConnectionsManager extends BaseController {
+     }
+ 
+     private static boolean isMtprotoEngineEnabled(int account) {
++        Boolean inu_forced = desu.inugram.helpers.MtprotoEngineHelper.onNetworkStart(account);
++        if (inu_forced != null) return inu_forced;
+         return org.telegram.messenger.AppGlobalConfig.mtprotoEngineAtStart(account);
+     }
+ 

@@ -5,6 +5,7 @@ import android.view.View
 import desu.inugram.InuConfig
 import desu.inugram.SearchRegistry
 import desu.inugram.helpers.InuUtils
+import desu.inugram.helpers.MtprotoEngineHelper
 import desu.inugram.helpers.ProxyVpnHelper
 import desu.inugram.helpers.ShortcutHelper
 import desu.inugram.helpers.chat.WebPreviewHelper
@@ -159,6 +160,14 @@ class BehaviorSettingsActivity : SettingsPageActivity() {
             ).setChecked(InuConfig.FASTER_UPLOADS.value)
         )
         items.add(UItem.asShadow(LocaleController.getString(R.string.InuFasterTransfersInfo)))
+        items.add(
+            UItem.asButton(
+                BUTTON_MTPROTO_ENGINE_MODE,
+                LocaleController.getString(R.string.InuMtprotoEngineMode),
+                mtprotoEngineModeLabel(InuConfig.MTPROTO_ENGINE_MODE.value),
+            )
+        )
+        items.add(UItem.asShadow(mtprotoEngineInfo()))
 
         items.add(UItem.asHeader(LocaleController.getString(R.string.InuMapsHeader)))
         items.add(
@@ -326,6 +335,21 @@ class BehaviorSettingsActivity : SettingsPageActivity() {
                 (view as? SettingButtonCell)?.isChecked = new
             }
 
+            BUTTON_MTPROTO_ENGINE_MODE -> RadioItemOptions.show(
+                this, view,
+                listOf(
+                    LocaleController.getString(R.string.InuMtprotoEngineModeAuto),
+                    LocaleController.getString(R.string.InuMtprotoEngineModeOn),
+                    LocaleController.getString(R.string.InuMtprotoEngineModeOff),
+                ),
+                InuConfig.MTPROTO_ENGINE_MODE.value,
+            ) { which ->
+                if (InuConfig.MTPROTO_ENGINE_MODE.value == which) return@show
+                InuConfig.MTPROTO_ENGINE_MODE.value = which
+                listView.adapter.update(true)
+                showRestartBulletin()
+            }
+
             BUTTON_MAP_PROVIDER -> RadioItemOptions.show(
                 this, view,
                 listOf(
@@ -422,6 +446,7 @@ class BehaviorSettingsActivity : SettingsPageActivity() {
 
         private val DOWNLOAD_DIRECTORIES = listOf("Inugram", "Telegram")
         private val BUTTON_TEXT_CLASSIFIER_MODE = InuUtils.generateId()
+        private val BUTTON_MTPROTO_ENGINE_MODE = InuUtils.generateId()
         private val BUTTON_SELECTION_PROCESS_TEXT = InuUtils.generateId()
         private val TOGGLE_CALL_CONFIRMATION = InuUtils.generateId()
         private val TOGGLE_HD_BLUETOOTH_CALL_AUDIO = InuUtils.generateId()
@@ -447,6 +472,23 @@ class BehaviorSettingsActivity : SettingsPageActivity() {
             else -> LocaleController.getString(R.string.InuPerformanceClassLow)
         }
 
+        private fun mtprotoEngineModeLabel(value: Int): String = when (value) {
+            InuConfig.MtprotoEngineModeItem.ON -> LocaleController.getString(R.string.InuMtprotoEngineModeOn)
+            InuConfig.MtprotoEngineModeItem.OFF -> LocaleController.getString(R.string.InuMtprotoEngineModeOff)
+            else -> LocaleController.getString(R.string.InuMtprotoEngineModeAuto)
+        }
+
+        // the backend is chosen once per process: what runs now is said apart from what is selected
+        private fun mtprotoEngineInfo(): String {
+            val info = LocaleController.getString(R.string.InuMtprotoEngineModeInfo)
+            val running = when (MtprotoEngineHelper.startedOnEngine(UserConfig.selectedAccount)) {
+                true -> R.string.InuMtprotoEngineRunningEngine
+                false -> R.string.InuMtprotoEngineRunningTgnet
+                null -> return info
+            }
+            return info + "\n\n" + LocaleController.getString(running)
+        }
+
         private fun textClassifierModeLabel(value: Int): String = when (value) {
             InuConfig.TextClassifierModeItem.NATIVE -> LocaleController.getString(R.string.InuTextClassifierModeNative)
             InuConfig.TextClassifierModeItem.OFF -> LocaleController.getString(R.string.InuTextClassifierModeOff)
@@ -462,6 +504,7 @@ class BehaviorSettingsActivity : SettingsPageActivity() {
                 SearchRegistry.Entry("disable-chat-bubbles", R.string.InuDisableChatBubbles, TOGGLE_DISABLE_CHAT_BUBBLES),
                 SearchRegistry.Entry("performance-class", R.string.InuPerformanceClass, BUTTON_PERFORMANCE_CLASS),
                 SearchRegistry.Entry("text-classifier-mode", R.string.InuTextClassifierMode, BUTTON_TEXT_CLASSIFIER_MODE),
+                SearchRegistry.Entry("mtproto-engine-mode", R.string.InuMtprotoEngineMode, BUTTON_MTPROTO_ENGINE_MODE),
                 SearchRegistry.Entry("selection-process-text", R.string.InuSelectionProcessText, BUTTON_SELECTION_PROCESS_TEXT),
                 SearchRegistry.Entry("call-confirmation", R.string.InuCallConfirmation, TOGGLE_CALL_CONFIRMATION),
                 SearchRegistry.Entry("hd-bluetooth-call-audio", R.string.InuHdBluetoothCallAudio, TOGGLE_HD_BLUETOOTH_CALL_AUDIO),

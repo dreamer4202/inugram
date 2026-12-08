@@ -202,6 +202,17 @@ object InuConfig {
     @JvmField
     val TABLET_MODE = TabletModeItem()
 
+    class MtprotoEngineModeItem : IntItem("mtproto_engine_mode", AUTO, exportable = false) {
+        companion object {
+            const val AUTO = 0
+            const val ON = 1
+            const val OFF = 2
+        }
+    }
+
+    @JvmField
+    val MTPROTO_ENGINE_MODE = MtprotoEngineModeItem()
+
     @JvmField
     val HDR_IMAGES = BoolItem("hdr_images", true, exportable = false)
 

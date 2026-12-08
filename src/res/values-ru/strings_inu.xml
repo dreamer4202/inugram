@@ -613,6 +613,13 @@
     <string name="InuPersistentConnectionBatteryHint">⚠️ Разрешите Inugram работать в фоне</string>
     <string name="InuPersistentConnectionBatteryHintInfo">Иначе уведомления могут перестать приходить, пока вы не откроете приложение</string>
     <string name="InuFasterTransfersInfo">Увеличивает размер чанка и количество параллельных запросов. Может улучшить скорость, но может и навредить (особенно для пользователей без Premium)</string>
+    <string name="InuMtprotoEngineMode">Сетевой движок на Rust</string>
+    <string name="InuMtprotoEngineModeAuto">Авто</string>
+    <string name="InuMtprotoEngineModeOn">Вкл.</string>
+    <string name="InuMtprotoEngineModeOff">Выкл.</string>
+    <string name="InuMtprotoEngineModeInfo">Новый сетевой код Telegram, экспериментальный. «Авто» следует выбору серверов Telegram для этого аккаунта. Применяется после перезапуска.</string>
+    <string name="InuMtprotoEngineRunningEngine">Сейчас работает: движок на Rust</string>
+    <string name="InuMtprotoEngineRunningTgnet">Сейчас работает: классический tgnet</string>
     <string name="InuSendMp4DocumentAsVideo">Отправлять MP4-документы как видео</string>
     <string name="InuSendMp4DocumentAsVideoInfo">MP4-файлы, прикреплённые через «Файлы», отправляются как проигрываемые видео без конвертации</string>
     <string name="InuSortAlbumsBySize">Сортировать альбомы по размеру</string>

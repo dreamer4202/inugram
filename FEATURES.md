@@ -262,6 +262,7 @@ most things are toggleable in `Settings → Inugram`, with sensible opinionated 
 - 🐶 recyclerlistview instant-tap
 - open bottom-tab menus early by swiping up; open header menus by dragging down from the button and release on an item; flat highlight (not ripple) on menu hover
 - faster downloads/uploads
+- 🐶 switch for Telegram's new Rust network engine: auto (as Telegram's servers choose) / on / off, and what is running now
 - auto-disable the configured proxy while a VPN is active
 - persistent connection for notifications without Google Play Services: keeps stock's Keep-Alive Service running in the foreground with a silent notification, so the process isn't frozen in background, and pings the server while the device sleeps so the connection isn't dropped. on while stock's Keep-Alive Service and Background Connection are both switched on (with Google Play Services present this replaces Google push); offered once when no push provider is found - *inspired by [Telegram-FOSS](https://github.com/Telegram-FOSS-Team/Telegram-FOSS)*
 - batch import proxy links from clipboard (one per line)

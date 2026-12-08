@@ -715,6 +715,13 @@
     <string name="InuPersistentConnectionBatteryHint">⚠️ Allow Inugram to run in the background</string>
     <string name="InuPersistentConnectionBatteryHintInfo">Otherwise notifications may stop until you open the app</string>
     <string name="InuFasterTransfersInfo">Bumps chunk size and parallel request count. May improve throughput, but may also cause the adverse effect (especially for non-Premium users)</string>
+    <string name="InuMtprotoEngineMode">Rust network engine</string>
+    <string name="InuMtprotoEngineModeAuto">Auto</string>
+    <string name="InuMtprotoEngineModeOn">On</string>
+    <string name="InuMtprotoEngineModeOff">Off</string>
+    <string name="InuMtprotoEngineModeInfo">Telegram\'s new connection code, experimental. Auto follows what Telegram\'s servers choose for this account. Applies after a restart.</string>
+    <string name="InuMtprotoEngineRunningEngine">Running now: Rust engine</string>
+    <string name="InuMtprotoEngineRunningTgnet">Running now: classic tgnet</string>
     <string name="InuSendMp4DocumentAsVideo">Send MP4 documents as videos</string>
     <string name="InuSendMp4DocumentAsVideoInfo">MP4 files attached through Files are sent as playable videos without conversion</string>
     <string name="InuSortAlbumsBySize">Sort albums by size</string>
