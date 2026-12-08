@@ -17,7 +17,6 @@ import android.os.Build
 import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
-import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
@@ -197,7 +196,7 @@ object PersistentConnectionHelper {
                 val wakeLock = pushWakeLock ?: newWakeLock("inugram:push").also { pushWakeLock = it }
                 wakeLock.acquire(PUSH_WAKELOCK_TIMEOUT_MS)
             } catch (e: Exception) {
-                Log.d(TAG, "wakelock", e)
+                FileLog.e("$TAG: wakelock", e)
             }
         }
     }
@@ -210,7 +209,7 @@ object PersistentConnectionHelper {
             try {
                 pushWakeLock?.takeIf { it.isHeld }?.release()
             } catch (e: Exception) {
-                Log.d(TAG, "wakelock", e)
+                FileLog.e("$TAG: wakelock", e)
             }
         }
     }
@@ -245,8 +244,8 @@ object PersistentConnectionHelper {
             }
             return true
         } catch (e: Exception) {
-            // nothing may be thrown into tgnet
-            Log.d(TAG, "push ping", e)
+
+            FileLog.e("$TAG: push ping", e)
             return false
         }
     }
