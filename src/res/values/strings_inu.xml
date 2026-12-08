@@ -704,6 +704,16 @@
     </plurals>
     <string name="InuFasterDownloads">Faster downloads</string>
     <string name="InuFasterUploads">Faster uploads</string>
+    <string name="InuPersistentConnection">Persistent connection</string>
+    <string name="InuPersistentConnectionChannel">Persistent connection</string>
+    <string name="InuPersistentConnectionNotification">Useless notification. Tap to disable.</string>
+    <string name="InuPersistentConnectionChannelInfo">Android requires this notification to keep Inugram connected. You can turn it off, other notifications will keep working</string>
+    <string name="InuPersistentConnectionOffer">Notifications without Google Play services</string>
+    <string name="InuPersistentConnectionOfferInfo">Google Play services were not found on this device, so notifications won\'t arrive while Inugram is closed.\n\nTurn on Keep-Alive Service and Background Connection to stay connected? You can switch them off later in Notifications settings.</string>
+    <string name="InuPersistentConnectionOfferEnable">Turn on</string>
+    <string name="InuPersistentConnectionOfferNotNow">Not now</string>
+    <string name="InuPersistentConnectionBatteryHint">⚠️ Allow Inugram to run in the background</string>
+    <string name="InuPersistentConnectionBatteryHintInfo">Otherwise notifications may stop until you open the app</string>
     <string name="InuFasterTransfersInfo">Bumps chunk size and parallel request count. May improve throughput, but may also cause the adverse effect (especially for non-Premium users)</string>
     <string name="InuSendMp4DocumentAsVideo">Send MP4 documents as videos</string>
     <string name="InuSendMp4DocumentAsVideoInfo">MP4 files attached through Files are sent as playable videos without conversion</string>

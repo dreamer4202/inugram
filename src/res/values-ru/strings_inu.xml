@@ -602,6 +602,16 @@
     </plurals>
     <string name="InuFasterDownloads">Ускорение скачивания</string>
     <string name="InuFasterUploads">Ускорение выгрузки</string>
+    <string name="InuPersistentConnection">Постоянное соединение</string>
+    <string name="InuPersistentConnectionChannel">Постоянное соединение</string>
+    <string name="InuPersistentConnectionNotification">Бесполезное уведомление, нажмите чтобы скрыть в настройках.</string>
+    <string name="InuPersistentConnectionChannelInfo">Android требует это уведомление, чтобы Inugram оставался на связи. Его можно выключить, остальные уведомления продолжат работать</string>
+    <string name="InuPersistentConnectionOffer">Уведомления без сервисов Google Play</string>
+    <string name="InuPersistentConnectionOfferInfo">На устройстве не найдены сервисы Google Play, поэтому уведомления не будут приходить, пока Inugram закрыт.\n\nВключить фоновое соединение, чтобы оставаться на связи? Выключить его можно позже в настройках уведомлений.</string>
+    <string name="InuPersistentConnectionOfferEnable">Включить</string>
+    <string name="InuPersistentConnectionOfferNotNow">Не сейчас</string>
+    <string name="InuPersistentConnectionBatteryHint">⚠️ Разрешите Inugram работать в фоне</string>
+    <string name="InuPersistentConnectionBatteryHintInfo">Иначе уведомления могут перестать приходить, пока вы не откроете приложение</string>
     <string name="InuFasterTransfersInfo">Увеличивает размер чанка и количество параллельных запросов. Может улучшить скорость, но может и навредить (особенно для пользователей без Premium)</string>
     <string name="InuSendMp4DocumentAsVideo">Отправлять MP4-документы как видео</string>
     <string name="InuSendMp4DocumentAsVideoInfo">MP4-файлы, прикреплённые через «Файлы», отправляются как проигрываемые видео без конвертации</string>

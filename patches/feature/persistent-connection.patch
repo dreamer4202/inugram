@@ -1,0 +1,375 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: dreamer <353556243+dreamer4202@users.noreply.github.com>
+Date: Tue, 10 Nov 2026 19:15:05 +0300
+Subject: implement persistent connection to receive notifications without Google Play Services
+
+---
+ TMessagesProj/jni/TgNetWrapper.cpp            |  9 +++++++
+ .../jni/tgnet/ConnectionsManager.cpp          | 26 +++++++++++++++++--
+ TMessagesProj/jni/tgnet/ConnectionsManager.h  |  2 ++
+ TMessagesProj/jni/tgnet/Defines.h             |  3 +++
+ TMessagesProj/src/main/AndroidManifest.xml    |  8 ++++--
+ .../telegram/messenger/AppStartReceiver.java  |  2 +-
+ .../telegram/messenger/ApplicationLoader.java |  1 +
+ .../messenger/GcmPushListenerService.java     |  2 ++
+ .../org/telegram/messenger/KeepAliveJob.java  |  2 ++
+ .../messenger/MessagesController.java         |  8 +++++-
+ .../messenger/NotificationsService.java       |  3 +++
+ .../telegram/tgnet/ConnectionsManager.java    |  5 ++++
+ .../ui/NotificationsSettingsActivity.java     | 19 ++++++++------
+ 13 files changed, 76 insertions(+), 14 deletions(-)
+
+diff --git a/TMessagesProj/jni/TgNetWrapper.cpp b/TMessagesProj/jni/TgNetWrapper.cpp
+index 0000000..0000000 100644
+--- a/TMessagesProj/jni/TgNetWrapper.cpp
++++ b/TMessagesProj/jni/TgNetWrapper.cpp
+@@ -29,6 +29,7 @@ jmethodID jclass_ConnectionsManager_onSessionCreated;
+ jmethodID jclass_ConnectionsManager_onLogout;
+ jmethodID jclass_ConnectionsManager_onConnectionStateChanged;
+ jmethodID jclass_ConnectionsManager_onInternalPushReceived;
++jmethodID jclass_ConnectionsManager_inu_onPushPing;
+ jmethodID jclass_ConnectionsManager_onUpdateConfig;
+ jmethodID jclass_ConnectionsManager_onBytesSent;
+ jmethodID jclass_ConnectionsManager_onBytesReceived;
+@@ -365,6 +366,10 @@ class Delegate : public ConnectiosManagerDelegate {
+         jniEnv[instanceNum]->CallStaticVoidMethod(jclass_ConnectionsManager, jclass_ConnectionsManager_onInternalPushReceived, instanceNum);
+     }
+ 
++    bool inu_onPushPing(int32_t instanceNum, bool answered) {
++        return jniEnv[instanceNum]->CallStaticBooleanMethod(jclass_ConnectionsManager, jclass_ConnectionsManager_inu_onPushPing, instanceNum, (jboolean) answered) == JNI_TRUE;
++    }
++
+     void onBytesReceived(int32_t amount, int32_t networkType, int32_t instanceNum) {
+         jniEnv[instanceNum]->CallStaticVoidMethod(jclass_ConnectionsManager, jclass_ConnectionsManager_onBytesReceived, amount, networkType, instanceNum);
+     }
+@@ -656,6 +661,10 @@ extern "C" int registerNativeTgNetFunctions(JavaVM *vm, JNIEnv *env) {
+     if (jclass_ConnectionsManager_onInternalPushReceived == 0) {
+         return JNI_FALSE;
+     }
++    jclass_ConnectionsManager_inu_onPushPing = env->GetStaticMethodID(jclass_ConnectionsManager, "inu_onPushPing", "(IZ)Z");
++    if (jclass_ConnectionsManager_inu_onPushPing == 0) {
++        return JNI_FALSE;
++    }
+     jclass_ConnectionsManager_onUpdateConfig = env->GetStaticMethodID(jclass_ConnectionsManager, "onUpdateConfig", "(JI)V");
+     if (jclass_ConnectionsManager_onUpdateConfig == 0) {
+         return JNI_FALSE;
+diff --git a/TMessagesProj/jni/tgnet/ConnectionsManager.cpp b/TMessagesProj/jni/tgnet/ConnectionsManager.cpp
+index 0000000..0000000 100644
+--- a/TMessagesProj/jni/tgnet/ConnectionsManager.cpp
++++ b/TMessagesProj/jni/tgnet/ConnectionsManager.cpp
+@@ -183,7 +183,7 @@ int ConnectionsManager::callEvents(int64_t now) {
+     if (!networkPaused) {
+         return 1000;
+     }
+-    auto timeToPushPing = (int32_t) ((sendingPushPing ? 30000 : nextPingTimeOffset) - llabs(now - lastPushPingTime));
++    auto timeToPushPing = (int32_t) ((sendingPushPing ? inu_pushPingTimeout : nextPingTimeOffset) - llabs(now - lastPushPingTime));
+     if (timeToPushPing <= 0) {
+         // an overdue push ping is handled right after the wait and cannot stay overdue: don't sleep on it for a second,
+         // a device woken by the closing connection is back asleep sooner than that
+@@ -231,7 +231,18 @@ void ConnectionsManager::select() {
+ 
+     Datacenter *datacenter = getDatacenterWithId(currentDatacenterId);
+     if (pushConnectionEnabled) {
+-        if ((sendingPushPing && llabs(now - lastPushPingTime) >= 30000) || llabs(now - lastPushPingTime) >= nextPingTimeOffset + 10000) {
++        // after a sleep, a connection the server may still be holding is asked with a short deadline before it is
++        // replaced: only while Java keeps the device awake for the answer, and never after a failure
++        if (inu_pushProbe && !sendingPushPing && inu_pushReconnectDelay == 0 && datacenter != nullptr
++                && llabs(now - lastPushPingTime) >= nextPingTimeOffset + 10000 && llabs(now - lastPushPingTime) < INU_PUSH_SERVER_KEEP_TIME) {
++            Connection *connection = datacenter->getPushConnection(false);
++            if (connection != nullptr && !connection->isDisconnected()) {
++                if (LOGS_ENABLED) DEBUG_D("push ping overdue after sleep, asking the connection");
++                inu_pushPingTimeout = INU_PUSH_PROBE_TIMEOUT;
++                lastPushPingTime = now - nextPingTimeOffset;
++            }
++        }
++        if ((sendingPushPing && llabs(now - lastPushPingTime) >= inu_pushPingTimeout) || llabs(now - lastPushPingTime) >= nextPingTimeOffset + 10000) {
+             // a whole ping interval without this loop running means the device slept, not that the server failed to answer
+             bool inu_slept = llabs(now - lastPushPingTime) >= nextPingTimeOffset + 10000;
+             // the first failure of a connection that had answered, or one the device slept on, is retried at once
+@@ -247,6 +258,7 @@ void ConnectionsManager::select() {
+             // suspendConnection() reports the close to onConnectionClosed twice: put back what a single failure costs
+             lastPushPingTime = now - nextPingTimeOffset + inu_delay;
+             inu_pushReconnectDelay = inu_delay == 0 ? 4000 : std::min(inu_delay * 2, 180000);
++            inu_pushPingTimeout = 30000;
+             if (LOGS_ENABLED) DEBUG_D("push ping timeout%s, reconnecting in %d ms", inu_slept ? " after sleep" : "", inu_delay);
+         }
+         if (llabs(now - lastPushPingTime) >= nextPingTimeOffset) {
+@@ -775,6 +787,7 @@ void ConnectionsManager::onConnectionClosed(Connection *connection, int reason)
+     } else if (connection->getConnectionType() == ConnectionTypePush) {
+         if (LOGS_ENABLED) DEBUG_D("connection(%p) push connection closed", connection);
+         sendingPushPing = false;
++        inu_pushPingTimeout = 30000;
+         lastPushPingTime = getCurrentTimeMonotonicMillis() - nextPingTimeOffset + inu_pushReconnectDelay;
+         // every failed attempt doubles the wait instead of retrying every 4 seconds. The cap has to stay under two ping
+         // intervals: the checks take llabs() of a ping time that is then in the future, and would fire at once
+@@ -1207,6 +1220,10 @@ void ConnectionsManager::processServerResponse(TLObject *message, int64_t messag
+             sendingPushPing = false;
+             // a working connection: reconnect at once if it goes away, then back off
+             inu_pushReconnectDelay = 0;
++            inu_pushPingTimeout = 30000;
++            if (delegate != nullptr) {
++                delegate->inu_onPushPing(instanceNum, true);
++            }
+         } else {
+             auto response = (TL_pong *) message;
+             if (response->ping_id >= 2000000) {
+@@ -1869,6 +1886,11 @@ void ConnectionsManager::sendPing(Datacenter *datacenter, bool usePushConnection
+     if (usePushConnection) {
+         if (LOGS_ENABLED) DEBUG_D("dc%d send ping to push connection", datacenter->getDatacenterId());
+         sendingPushPing = true;
++        // Java keeps the device awake for the answer, and only then may a connection be asked after a sleep. Not for
++        // retries that are already backing off, nor without a network: a phone that can't connect has to sleep
++        if (delegate != nullptr && networkAvailable && inu_pushReconnectDelay <= 4000) {
++            inu_pushProbe = delegate->inu_onPushPing(instanceNum, false);
++        }
+     } else {
+         sendingPing = true;
+     }
+diff --git a/TMessagesProj/jni/tgnet/ConnectionsManager.h b/TMessagesProj/jni/tgnet/ConnectionsManager.h
+index 0000000..0000000 100644
+--- a/TMessagesProj/jni/tgnet/ConnectionsManager.h
++++ b/TMessagesProj/jni/tgnet/ConnectionsManager.h
+@@ -164,6 +164,8 @@ private:
+     int64_t sendingPushPingTime = 0;
+     bool sendingPushPing = false;
+     int32_t inu_pushReconnectDelay = 4000;
++    int32_t inu_pushPingTimeout = 30000;
++    bool inu_pushProbe = false;
+     bool sendingPing = false;
+     bool updatingDcSettings = false;
+     bool updatingDcSettingsAgain = false;
+diff --git a/TMessagesProj/jni/tgnet/Defines.h b/TMessagesProj/jni/tgnet/Defines.h
+index 0000000..0000000 100644
+--- a/TMessagesProj/jni/tgnet/Defines.h
++++ b/TMessagesProj/jni/tgnet/Defines.h
+@@ -29,6 +29,8 @@
+ #define UPLOAD_CONNECTIONS_COUNT 8
+ #define CONNECTION_BACKGROUND_KEEP_TIME 10000
+ #define INU_CONNECTION_BACKGROUND_PENDING_KEEP_TIME 120000
++#define INU_PUSH_PROBE_TIMEOUT 5000
++#define INU_PUSH_SERVER_KEEP_TIME ((60 * 7 - 15) * 1000)
+ #define MAX_ACCOUNT_COUNT 8
+ #define USE_DELEGATE_HOST_RESOLVE
+ 
+@@ -149,6 +151,7 @@ typedef struct ConnectiosManagerDelegate {
+     virtual void onLogout(int32_t instanceNum) = 0;
+     virtual void onUpdateConfig(TL_config *config, int32_t instanceNum) = 0;
+     virtual void onInternalPushReceived(int32_t instanceNum) = 0;
++    virtual bool inu_onPushPing(int32_t instanceNum, bool answered) = 0;
+     virtual void onBytesSent(int32_t amount, int32_t networkType, int32_t instanceNum) = 0;
+     virtual void onBytesReceived(int32_t amount, int32_t networkType, int32_t instanceNum) = 0;
+     virtual void onRequestNewServerIpAndPort(int32_t second, int32_t instanceNum) = 0;
+diff --git a/TMessagesProj/src/main/AndroidManifest.xml b/TMessagesProj/src/main/AndroidManifest.xml
+index 0000000..0000000 100644
+--- a/TMessagesProj/src/main/AndroidManifest.xml
++++ b/TMessagesProj/src/main/AndroidManifest.xml
+@@ -25,6 +25,8 @@
+     <uses-permission android:name="android.permission.INTERNET" />
+     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
++    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
++    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
+@@ -539,8 +541,9 @@
+             android:name=".NotificationsService"
+             android:enabled="true"
+             android:exported="true"
+-            android:foregroundServiceType="dataSync"
+-        />
++            android:foregroundServiceType="dataSync|specialUse">
++            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Real-time notifications without Play services" />
++        </service>
+         <service
+             android:name=".NotificationRepeat"
+             android:exported="false"
+@@ -623,6 +626,7 @@
+             <intent-filter>
+                 <action android:name="org.telegram.start" />
+                 <action android:name="android.intent.action.BOOT_COMPLETED" />
++                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+             </intent-filter>
+         </receiver>
+ 
+diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/AppStartReceiver.java b/TMessagesProj/src/main/java/org/telegram/messenger/AppStartReceiver.java
+index 0000000..0000000 100644
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/AppStartReceiver.java
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/AppStartReceiver.java
+@@ -15,7 +15,7 @@ import android.content.Intent;
+ public class AppStartReceiver extends BroadcastReceiver {
+ 
+     public void onReceive(Context context, Intent intent) {
+-        if (intent != null && Intent.ACTION_BOOT_COMPLETED.equals(intent.getAction())) {
++        if (intent != null && (desu.inugram.helpers.PersistentConnectionHelper.onStartReceiver(intent) || Intent.ACTION_BOOT_COMPLETED.equals(intent.getAction()))) {
+             AndroidUtilities.runOnUIThread(() -> {
+                 SharedConfig.loadConfig();
+                 if (SharedConfig.passcodeHash.length() > 0) {
+diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/ApplicationLoader.java b/TMessagesProj/src/main/java/org/telegram/messenger/ApplicationLoader.java
+index 0000000..0000000 100644
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/ApplicationLoader.java
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/ApplicationLoader.java
+@@ -375,6 +375,7 @@ public class ApplicationLoader extends Application {
+     });
+ 
+     public static void startPushService() {
++        if (desu.inugram.helpers.PersistentConnectionHelper.startService(applicationContext)) return;
+         SharedPreferences preferences = MessagesController.getGlobalNotificationsSettings();
+         boolean enabled;
+         if (preferences.contains("pushService")) {
+diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/GcmPushListenerService.java b/TMessagesProj/src/main/java/org/telegram/messenger/GcmPushListenerService.java
+index 0000000..0000000 100755
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/GcmPushListenerService.java
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/GcmPushListenerService.java
+@@ -37,6 +37,8 @@ public class GcmPushListenerService extends FirebaseMessagingService {
+                 FileLog.d("Refreshed FCM token: " + token);
+             }
+             ApplicationLoader.postInitApplication();
++            // the persistent connection has taken the device off FCM; a rotated token must not put it back
++            if (desu.inugram.helpers.PersistentConnectionHelper.getEnabled()) return;
+             PushListenerController.sendRegistrationToServer(PushListenerController.PUSH_TYPE_FIREBASE, token);
+         });
+     }
+diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/KeepAliveJob.java b/TMessagesProj/src/main/java/org/telegram/messenger/KeepAliveJob.java
+index 0000000..0000000 100644
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/KeepAliveJob.java
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/KeepAliveJob.java
+@@ -21,6 +21,7 @@ public class KeepAliveJob extends JobIntentService {
+     private static final Object sync = new Object();
+ 
+     public static void startJob() {
++        desu.inugram.helpers.PersistentConnectionHelper.onPushWorkStarted();
+         Utilities.globalQueue.postRunnable(() -> {
+             if (startingJob || countDownLatch != null) {
+                 return;
+@@ -57,6 +58,7 @@ public class KeepAliveJob extends JobIntentService {
+     }
+ 
+     public static void finishJob() {
++        desu.inugram.helpers.PersistentConnectionHelper.onPushWorkFinished();
+         Utilities.globalQueue.postRunnable(KeepAliveJob::finishJobInternal);
+     }
+ 
+diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java b/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java
+index 0000000..0000000 100644
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/MessagesController.java
+@@ -6458,7 +6458,13 @@ public class MessagesController extends BaseController implements NotificationCe
+         DialogsActivity.dialogsLoaded[currentAccount] = false;
+ 
+         SharedPreferences.Editor editor = notificationsPreferences.edit();
+-        editor.clear().commit();
++        editor.clear();
++        if (currentAccount == 0) {
++            // Keep-Alive Service and Background Connection belong to the device; they only live in the first account's file
++            if (notificationsPreferences.contains("pushService")) editor.putBoolean("pushService", notificationsPreferences.getBoolean("pushService", false));
++            if (notificationsPreferences.contains("pushConnection")) editor.putBoolean("pushConnection", notificationsPreferences.getBoolean("pushConnection", false));
++        }
++        editor.commit();
+         editor = emojiPreferences.edit();
+         editor.putLong("lastGifLoadTime", 0).putLong("lastStickersLoadTime", 0).putLong("lastStickersLoadTimeMask", 0).putLong("lastStickersLoadTimeFavs", 0).commit();
+         editor = mainPreferences.edit();
+diff --git a/TMessagesProj/src/main/java/org/telegram/messenger/NotificationsService.java b/TMessagesProj/src/main/java/org/telegram/messenger/NotificationsService.java
+index 0000000..0000000 100644
+--- a/TMessagesProj/src/main/java/org/telegram/messenger/NotificationsService.java
++++ b/TMessagesProj/src/main/java/org/telegram/messenger/NotificationsService.java
+@@ -18,11 +18,13 @@ public class NotificationsService extends Service {
+     @Override
+     public void onCreate() {
+         super.onCreate();
++        desu.inugram.helpers.PersistentConnectionHelper.onServiceCreate(this);
+         ApplicationLoader.postInitApplication();
+     }
+ 
+     @Override
+     public int onStartCommand(Intent intent, int flags, int startId) {
++        desu.inugram.helpers.PersistentConnectionHelper.onServiceStartCommand(this, intent, flags);
+         return START_STICKY;
+     }
+ 
+@@ -33,6 +35,7 @@ public class NotificationsService extends Service {
+ 
+     public void onDestroy() {
+         super.onDestroy();
++        desu.inugram.helpers.PersistentConnectionHelper.onServiceDestroy(this);
+         SharedPreferences preferences = MessagesController.getGlobalNotificationsSettings();
+         if (preferences.getBoolean("pushService", true)) {
+             Intent intent = new Intent("org.telegram.start");
+diff --git a/TMessagesProj/src/main/java/org/telegram/tgnet/ConnectionsManager.java b/TMessagesProj/src/main/java/org/telegram/tgnet/ConnectionsManager.java
+index 0000000..0000000 100644
+--- a/TMessagesProj/src/main/java/org/telegram/tgnet/ConnectionsManager.java
++++ b/TMessagesProj/src/main/java/org/telegram/tgnet/ConnectionsManager.java
+@@ -988,6 +988,11 @@ public class ConnectionsManager extends BaseController {
+         KeepAliveJob.startJob();
+     }
+ 
++    @Keep
++    public static boolean inu_onPushPing(int currentAccount, boolean answered) {
++        return desu.inugram.helpers.PersistentConnectionHelper.onPushPing(currentAccount, answered);
++    }
++
+     public static void setProxySettings(boolean enabled, ProxySettings settings) {
+         String address = "";
+         int port = 0;
+diff --git a/TMessagesProj/src/main/java/org/telegram/ui/NotificationsSettingsActivity.java b/TMessagesProj/src/main/java/org/telegram/ui/NotificationsSettingsActivity.java
+index 0000000..0000000 100644
+--- a/TMessagesProj/src/main/java/org/telegram/ui/NotificationsSettingsActivity.java
++++ b/TMessagesProj/src/main/java/org/telegram/ui/NotificationsSettingsActivity.java
+@@ -627,6 +627,7 @@ public class NotificationsSettingsActivity extends BaseFragment implements Notif
+                         SharedPreferences.Editor editor = preferences.edit();
+                         editor.clear();
+                         editor.commit();
++                        desu.inugram.helpers.PersistentConnectionHelper.onTogglesChanged();
+                         exceptionChats.clear();
+                         exceptionUsers.clear();
+                         adapter.notifyDataSetChanged();
+@@ -732,16 +733,17 @@ public class NotificationsSettingsActivity extends BaseFragment implements Notif
+                 editor.commit();
+                 getNotificationsController().updateBadge();
+             } else if (position == notificationsServiceConnectionRow) {
+-                SharedPreferences preferences = MessagesController.getNotificationsSettings(currentAccount);
++                SharedPreferences preferences = MessagesController.getGlobalNotificationsSettings();
+                 enabled = preferences.getBoolean("pushConnection", getMessagesController().backgroundConnection);
+                 SharedPreferences.Editor editor = preferences.edit();
+                 editor.putBoolean("pushConnection", !enabled);
+                 editor.commit();
+-                if (!enabled) {
+-                    ConnectionsManager.getInstance(currentAccount).setPushConnectionEnabled(true);
+-                } else {
+-                    ConnectionsManager.getInstance(currentAccount).setPushConnectionEnabled(false);
++                for (int a = 0; a < UserConfig.MAX_ACCOUNT_COUNT; a++) {
++                    if (UserConfig.getInstance(a).isClientActivated()) {
++                        ConnectionsManager.getInstance(a).setPushConnectionEnabled(!enabled);
++                    }
+                 }
++                desu.inugram.helpers.PersistentConnectionHelper.onToggleTap(getParentActivity(), !enabled);
+             } else if (position == accountsAllRow) {
+                 SharedPreferences preferences = MessagesController.getGlobalNotificationsSettings();
+                 enabled = preferences.getBoolean("AllAccounts", true);
+@@ -761,12 +763,13 @@ public class NotificationsSettingsActivity extends BaseFragment implements Notif
+                     }
+                 }
+             } else if (position == notificationsServiceRow) {
+-                SharedPreferences preferences = MessagesController.getNotificationsSettings(currentAccount);
++                SharedPreferences preferences = MessagesController.getGlobalNotificationsSettings();
+                 enabled = preferences.getBoolean("pushService", getMessagesController().keepAliveService);
+                 SharedPreferences.Editor editor = preferences.edit();
+                 editor.putBoolean("pushService", !enabled);
+                 editor.commit();
+                 ApplicationLoader.startPushService();
++                desu.inugram.helpers.PersistentConnectionHelper.onToggleTap(getParentActivity(), !enabled);
+             } else if (position == callsVibrateRow) {
+                 if (getParentActivity() == null) {
+                     return;
+@@ -1029,9 +1032,9 @@ public class NotificationsSettingsActivity extends BaseFragment implements Notif
+                     } else if (position == androidAutoAlertRow) {
+                         checkCell.setTextAndCheck("Android Auto", preferences.getBoolean("EnableAutoNotifications", false), true);
+                     } else if (position == notificationsServiceRow) {
+-                        checkCell.setTextAndValueAndCheck(getString("NotificationsService", R.string.NotificationsService), getString("NotificationsServiceInfo", R.string.NotificationsServiceInfo), preferences.getBoolean("pushService", getMessagesController().keepAliveService), true, true);
++                        checkCell.setTextAndValueAndCheck(getString("NotificationsService", R.string.NotificationsService), getString("NotificationsServiceInfo", R.string.NotificationsServiceInfo), MessagesController.getGlobalNotificationsSettings().getBoolean("pushService", getMessagesController().keepAliveService), true, true);
+                     } else if (position == notificationsServiceConnectionRow) {
+-                        checkCell.setTextAndValueAndCheck(getString("NotificationsServiceConnection", R.string.NotificationsServiceConnection), getString("NotificationsServiceConnectionInfo", R.string.NotificationsServiceConnectionInfo), preferences.getBoolean("pushConnection", getMessagesController().backgroundConnection), true, true);
++                        checkCell.setTextAndValueAndCheck(getString("NotificationsServiceConnection", R.string.NotificationsServiceConnection), getString("NotificationsServiceConnectionInfo", R.string.NotificationsServiceConnectionInfo), MessagesController.getGlobalNotificationsSettings().getBoolean("pushConnection", getMessagesController().backgroundConnection), true, true);
+                     } else if (position == badgeNumberShowRow) {
+                         checkCell.setTextAndCheck(getString("BadgeNumberShow", R.string.BadgeNumberShow), getNotificationsController().showBadgeNumber, true);
+                     } else if (position == badgeNumberMutedRow) {

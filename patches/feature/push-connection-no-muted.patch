@@ -1,0 +1,84 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: dreamer <353556243+dreamer4202@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 22:46:06 +0300
+Subject: don't wake the push connection for muted chats
+
+---
+ TMessagesProj/jni/tgnet/ApiScheme.cpp          | 11 +++++++++++
+ TMessagesProj/jni/tgnet/ApiScheme.h            |  1 +
+ TMessagesProj/jni/tgnet/ConnectionsManager.cpp |  7 +++++++
+ TMessagesProj/jni/tgnet/ConnectionsManager.h   |  1 +
+ 4 files changed, 20 insertions(+)
+
+diff --git a/TMessagesProj/jni/tgnet/ApiScheme.cpp b/TMessagesProj/jni/tgnet/ApiScheme.cpp
+index 0000000..0000000 100644
+--- a/TMessagesProj/jni/tgnet/ApiScheme.cpp
++++ b/TMessagesProj/jni/tgnet/ApiScheme.cpp
+@@ -350,6 +350,17 @@ TLObject *TL_account_registerDevice::deserializeResponse(NativeByteBuffer *strea
+ }
+ 
+ void TL_account_registerDevice::serializeToStream(NativeByteBuffer *stream) {
++    if (inu_noMuted) {
++        stream->writeInt32(0xec86017a);
++        stream->writeInt32(1);
++        stream->writeInt32(token_type);
++        stream->writeString(token);
++        stream->writeBool(false);
++        stream->writeString("");
++        stream->writeInt32(0x1cb5c415);
++        stream->writeInt32(0);
++        return;
++    }
+     stream->writeInt32(constructor);
+     stream->writeInt32(token_type);
+     stream->writeString(token);
+diff --git a/TMessagesProj/jni/tgnet/ApiScheme.h b/TMessagesProj/jni/tgnet/ApiScheme.h
+index 0000000..0000000 100644
+--- a/TMessagesProj/jni/tgnet/ApiScheme.h
++++ b/TMessagesProj/jni/tgnet/ApiScheme.h
+@@ -178,6 +178,7 @@ public:
+ 
+     int32_t token_type;
+     std::string token;
++    bool inu_noMuted = false;
+ 
+     bool isNeedLayer();
+     TLObject *deserializeResponse(NativeByteBuffer *stream, uint32_t constructor, int32_t instanceNum, bool &error);
+diff --git a/TMessagesProj/jni/tgnet/ConnectionsManager.cpp b/TMessagesProj/jni/tgnet/ConnectionsManager.cpp
+index 0000000..0000000 100644
+--- a/TMessagesProj/jni/tgnet/ConnectionsManager.cpp
++++ b/TMessagesProj/jni/tgnet/ConnectionsManager.cpp
+@@ -2522,14 +2522,21 @@ void ConnectionsManager::registerForInternalPushUpdates() {
+     auto request = new TL_account_registerDevice();
+     request->token_type = 7;
+     request->token = to_string_uint64((uint64_t) pushSessionId);
++    request->inu_noMuted = inu_pushNoMuted;
+ 
+     sendRequest(request, [&](TLObject *response, TL_error *error, int32_t networkType, int64_t responseTime, int64_t msgId, int32_t dcId) {
+         if (error == nullptr) {
+             registeredForInternalPush = true;
+             if (LOGS_ENABLED) DEBUG_D("registered for internal push");
++            if (LOGS_ENABLED) DEBUG_D("push registration: no_muted = %d, server answered %s", (int32_t) inu_pushNoMuted, dynamic_cast<TL_boolTrue *>(response) != nullptr ? "true" : "false");
+         } else {
+             registeredForInternalPush = false;
+             if (LOGS_ENABLED) DEBUG_E("unable to registering for internal push");
++            if (LOGS_ENABLED) DEBUG_E("push registration: no_muted = %d, error %d %s", (int32_t) inu_pushNoMuted, error->code, error->text.c_str());
++            if (error->code > 0) {
++                // the server refused: go back to the stock request until the next start
++                inu_pushNoMuted = false;
++            }
+         }
+         saveConfig();
+         registeringForPush = false;
+diff --git a/TMessagesProj/jni/tgnet/ConnectionsManager.h b/TMessagesProj/jni/tgnet/ConnectionsManager.h
+index 0000000..0000000 100644
+--- a/TMessagesProj/jni/tgnet/ConnectionsManager.h
++++ b/TMessagesProj/jni/tgnet/ConnectionsManager.h
+@@ -166,6 +166,7 @@ private:
+     int32_t inu_pushReconnectDelay = 4000;
+     int32_t inu_pushPingTimeout = 30000;
+     bool inu_pushProbe = false;
++    bool inu_pushNoMuted = true;
+     bool sendingPing = false;
+     bool updatingDcSettings = false;
+     bool updatingDcSettingsAgain = false;
